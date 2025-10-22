@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Fireboy & Watergirl — Mini Canvas Game</title>
+  <style>
+    :root{
+      --bg1:#0b1220; --bg2:#0f2a3a; --accent:#ff9f43;
+      --tile:48px;
+    }
+    html,body{height:100%;}
+    body{
+      margin:0; display:flex; align-items:center; justify-content:center; background: radial-gradient(1000px 500px at 10% 10%, rgba(255,255,255,0.02), transparent), linear-gradient(180deg,var(--bg1),var(--bg2));
+      color:#dfe9f3; font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial; 
+      -webkit-font-smoothing:antialiased; -moz-osx-font-smoothing:grayscale;
+    }
+    .wrap{width:100%; max-width:1200px; margin:24px;}
+    header{display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:12px}
+    h1{font-size:20px; margin:0; letter-spacing:0.6px}
+    .controls{font-size:13px; opacity:0.9}
+    canvas{width:100%; height:720px; background:transparent; display:block; border-radius:12px; box-shadow:0 8px 40px rgba(2,8,23,0.7), inset 0 1px 0 rgba(255,255,255,0.02);}
+    .hud{display:flex; gap:12px; margin-top:8px; align-items:center}
+    .panel{background:linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0.01)); padding:10px 12px; border-radius:10px; backdrop-filter: blur(6px);}
+    button{appearance:none;border:0;padding:8px 12px;border-radius:8px;background:rgba(255,255,255,0.04); color:inherit; cursor:pointer}
+    a.note{font-size:12px;color:#9fb8d6;text-decoration:none}
+    .muted{opacity:0.7}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Fireboy & Watergirl — Mini Canvas Game</h1>
+        <div class="controls muted">Two-player local: WASD for Watergirl, Arrow keys for Fireboy. Press R to reset.</div>
+      </div>
+      <div class="hud">
+        <div class="panel" id="levelText">Level 1</div>
+        <div class="panel">Fire: <span id="fireCount">0</span></div>
+        <div class="panel">Water: <span id="waterCount">0</span></div>
+        <button id="restartBtn">Restart</button>
+      </div>
+    </header>
+    <canvas id="game"></canvas>
+    <p style="margin-top:10px; font-size:13px; color:#bcd7ef">Objective: each hero collects their colored gems, avoid hazards (fire hurts Watergirl, water hurts Fireboy). Reach the exit together to win.</p>
+  </div>
+
+<script>
+// ------------------------------
+// Fireboy & Watergirl - Single File Canvas Game
+// Controls: Watergirl = W,A,S,D ; Fireboy = Arrow keys
+// Author: ChatGPT (modified for Vaughn) — single-file, no external assets
+// ------------------------------
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// high-DPI setup
+function resizeCanvas(){
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.floor(canvas.clientWidth * ratio);
+  canvas.height = Math.floor(canvas.clientHeight * ratio);
+  ctx.setTransform(ratio,0,0,ratio,0,0);
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+// TILE MAP: simple grid-based level (0 empty, 1 block, 2 water, 3 lava, 4 exit, 5 water gem, 6 fire gem)
+const levels = [
+  {
+    name: 'Level 1 — Practice',
+    grid: [
+      '000000000000000000',
+      '000000000000000000',
+      '000000000000000000',
+      '000000000000000000',
+      '000000001110000000',
+      '000000000000000000',
+      '000000333300000000',
+      '000001111111100000',
+      '000000000000000000',
+      '011111000000111110',
+      '000000000000000000',
+      '000000005000006000',
+      '000000000000004000',
+      '111111111111111111'
+    ],
+    playerStart: {fire:{x:8,y:10}, water:{x:10,y:10}}
+  },
+  // add additional levels here if you want
+];
+
+let levelIndex = 0;
+let level = JSON.parse(JSON.stringify(levels[levelIndex]));
+
+const TILE = 48;
+let camera = {x:0,y:0,width:1200,height:720};
+
+// Entities
+class Player{
+  constructor(x,y, type){
+    this.x = x * TILE; this.y = y * TILE;
+    this.w = 32; this.h = 40;
+    this.vx = 0; this.vy = 0; this.speed = 3.2; this.jump = -10;
+    this.onGround = false; this.type = type; // 'fire' or 'water'
+    this.radius = 22; this.alive = true; this.collected = 0;
+  }
+  center(){ return {x:this.x + this.w/2, y:this.y + this.h/2}; }
+}
+
+let fireboy = new Player(level.playerStart.fire.x, level.playerStart.fire.y, 'fire');
+let watergirl = new Player(level.playerStart.water.x, level.playerStart.water.y, 'water');
+
+// Controls
+const keys = {};
+window.addEventListener('keydown', e=>{ keys[e.key.toLowerCase()] = true; if(e.key==='r' || e.key==='R') resetLevel(); });
+window.addEventListener('keyup', e=>{ keys[e.key.toLowerCase()] = false; });
+
+// small audio feedback via Web Audio
+const AC = new (window.AudioContext || window.webkitAudioContext)();
+function beep(freq, duration=0.08, type='sine', gain=0.06){
+  try{
+    const o = AC.createOscillator(); const g = AC.createGain();
+    o.type = type; o.frequency.value = freq; g.gain.value = 0; o.connect(g); g.connect(AC.destination);
+    const now = AC.currentTime; g.gain.linearRampToValueAtTime(gain, now+0.002); o.start(now); g.gain.exponentialRampToValueAtTime(0.0001, now+duration); o.stop(now+duration+0.02);
+  }catch(e){/*audio locked on some browsers until user gesture*/}
+}
+
+// helpers
+function tileAt(col,row){
+  if(row<0||col<0||row>=level.grid.length||col>=level.grid[0].length) return '0';
+  return level.grid[row][col];
+}
+function setTile(col,row, val){
+  const line = level.grid[row].split(''); line[col]=String(val); level.grid[row] = line.join('');
+}
+
+// physics & collision with grid boxes
+function worldToGrid(x){ return Math.floor(x / TILE); }
+
+function resolvePlayer(p){
+  // gravity
+  p.vy += 0.5; if(p.vy>12) p.vy = 12;
+  p.x += p.vx; // horizontal movement
+  // horizontal collisions
+  let left = worldToGrid(p.x), right = worldToGrid(p.x + p.w - 1);
+  let top = worldToGrid(p.y), bottom = worldToGrid(p.y + p.h - 1);
+  // check tiles overlapping
+  for(let r=top; r<=bottom; r++){
+    for(let c=left; c<=right; c++){
+      if(tileAt(c,r)==='1'){
+        // simple AABB push-out
+        const tileRect = {x:c*TILE, y:r*TILE, w:TILE, h:TILE};
+        const pRect = {x:p.x, y:p.y, w:p.w, h:p.h};
+        if(intersect(pRect, tileRect)){
+          if(p.vx>0) p.x = tileRect.x - p.w; else if(p.vx<0) p.x = tileRect.x + tileRect.w;
+          p.vx = 0;
+          left = worldToGrid(p.x); right = worldToGrid(p.x + p.w - 1);
+        }
+      }
+    }
+  }
+  p.y += p.vy; // vertical movement
+  top = worldToGrid(p.y); bottom = worldToGrid(p.y + p.h - 1);
+  for(let r=top; r<=bottom; r++){
+    for(let c=left; c<=right; c++){
+      if(tileAt(c,r)==='1'){
+        const tileRect = {x:c*TILE, y:r*TILE, w:TILE, h:TILE};
+        const pRect = {x:p.x, y:p.y, w:p.w, h:p.h};
+        if(intersect(pRect, tileRect)){
+          if(p.vy>0){ p.y = tileRect.y - p.h; p.onGround = true; }
+          else if(p.vy<0){ p.y = tileRect.y + tileRect.h; }
+          p.vy = 0;
+          top = worldToGrid(p.y); bottom = worldToGrid(p.y + p.h - 1);
+        }
+      }
+    }
+  }
+}
+
+function intersect(a,b){
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+// interactions with hazardous tiles & collectible gems
+function checkInteractions(p){
+  const cx = Math.floor((p.x + p.w/2)/TILE);
+  const cy = Math.floor((p.y + p.h/2)/TILE);
+  const tile = tileAt(cx, cy);
+  if(tile==='2'){ // water tile
+    if(p.type==='fire'){ // fireboy dies in water
+      p.alive=false; deathPulse(p);
+    }
+  }
+  if(tile==='3'){ // lava
+    if(p.type==='water'){ p.alive=false; deathPulse(p); }
+  }
+  if(tile==='5' && p.type==='water'){ // water gem
+    setTile(cx, cy, '0'); p.collected++; document.getElementById('waterCount').innerText = watergirl.collected; beep(660,0.08,'sine',0.06);
+    spawnParticles(cx*TILE + TILE/2, cy*TILE + TILE/2, p.type);
+  }
+  if(tile==='6' && p.type==='fire'){
+    setTile(cx, cy, '0'); p.collected++; document.getElementById('fireCount').innerText = fireboy.collected; beep(420,0.08,'triangle',0.06);
+    spawnParticles(cx*TILE + TILE/2, cy*TILE + TILE/2, p.type);
+  }
+  if(tile==='4'){ // exit
+    // simple rule: both players must be at exit to win (within adjacent tiles)
+    const other = p.type==='fire' ? watergirl : fireboy;
+    const d = Math.hypot((p.x+16)-(other.x+16),(p.y+16)-(other.y+16));
+    if(d < 60){ winLevel(); }
+  }
+}
+
+function deathPulse(p){
+  spawnParticles(p.x + p.w/2, p.y + p.h/2, p.type, 30);
+  beep(120,0.12,'sawtooth',0.14);
+  setTimeout(()=>{
+    // respawn both players to start
+    resetLevel();
+  }, 450);
+}
+
+function winLevel(){
+  // celebration
+  for(let i=0;i<60;i++) spawnParticles( camera.width/2, camera.height/2, i%2? 'fire':'water', 6 );
+  beep(880,0.35,'sine',0.08);
+  // advance level or restart
+  levelIndex = (levelIndex + 1) % levels.length;
+  setTimeout(()=>{ loadLevel(levelIndex); }, 900);
+}
+
+// particle system
+const particles = [];
+function spawnParticles(x,y, type, count=12){
+  for(let i=0;i<count;i++){
+    particles.push({x:x + rand(-8,8), y:y + rand(-8,8), vx: rand(-2,2), vy: rand(-4,2), life: rand(40,90), type});
+  }
+}
+function rand(a,b){ return Math.random()*(b-a)+a; }
+
+// rendering
+function draw(){
+  // clear
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  // smooth camera follow midpoint
+  const worldW = level.grid[0].length * TILE;
+  const worldH = level.grid.length * TILE;
+  const midx = (fireboy.x + watergirl.x)/2; const midy = (fireboy.y + watergirl.y)/2;
+  camera.width = canvas.clientWidth; camera.height = canvas.clientHeight;
+  camera.x = clamp(midx - camera.width/2, 0, Math.max(0, worldW - camera.width));
+  camera.y = clamp(midy - camera.height/2, 0, Math.max(0, worldH - camera.height));
+
+  // background gradient based on camera
+  const g = ctx.createLinearGradient(0,0,0,canvas.height);
+  g.addColorStop(0,'rgba(255,255,255,0.02)'); g.addColorStop(1,'rgba(0,0,0,0.1)');
+  ctx.fillStyle = g; ctx.fillRect(0,0,canvas.width,canvas.height);
+
+  // draw tiles
+  for(let r=0;r<level.grid.length;r++){
+    for(let c=0;c<level.grid[0].length;c++){
+      const t = level.grid[r][c];
+      const sx = c*TILE - camera.x; const sy = r*TILE - camera.y;
+      if(sx+TILE < -TILE || sy+TILE < -TILE || sx > canvas.width + TILE || sy > canvas.height + TILE) continue;
+      if(t==='1'){
+        // platform block
+        roundRect(ctx, sx, sy, TILE, TILE, 8);
+        const grad = ctx.createLinearGradient(sx,sy,sx+TILE,sy+TILE);
+        grad.addColorStop(0,'#1b2b3b'); grad.addColorStop(1,'#0f1a28');
+        ctx.fillStyle = grad; ctx.fill();
+        // top highlight
+        ctx.strokeStyle = 'rgba(255,255,255,0.02)'; ctx.lineWidth = 1; ctx.stroke();
+      }else if(t==='2'){
+        // water tile
+        ctx.fillStyle = 'rgba(45,170,245,0.18)'; ctx.fillRect(sx, sy, TILE, TILE);
+        // waves
+        ctx.beginPath(); ctx.ellipse(sx+TILE*0.6, sy+TILE*0.6, 12,6,0,0,Math.PI*2); ctx.fillStyle='rgba(45,170,245,0.28)'; ctx.fill();
+      }else if(t==='3'){
+        // lava
+        ctx.fillStyle='rgba(255,80,30,0.18)'; ctx.fillRect(sx,sy,TILE,TILE);
+        ctx.beginPath(); ctx.ellipse(sx+TILE*0.4, sy+TILE*0.5, 14,8,0,0,Math.PI*2); ctx.fillStyle='rgba(255,90,20,0.22)'; ctx.fill();
+      }else if(t==='4'){
+        // exit door
+        roundRect(ctx, sx+8, sy+4, TILE-16, TILE-8, 6);
+        ctx.fillStyle = '#111'; ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.04)'; ctx.fillRect(sx+8, sy+8, TILE-16, TILE-8);
+        ctx.fillStyle = '#fff'; ctx.font='12px sans-serif'; ctx.fillText('EXIT', sx+12, sy+TILE/2+4);
+      }else if(t==='5' || t==='6'){
+        // gems
+        const color = t==='5' ? '#3fd1ff' : '#ff9966';
+        ctx.beginPath(); ctx.moveTo(sx+TILE/2, sy+8); ctx.lineTo(sx+TILE-10, sy+TILE/2); ctx.lineTo(sx+TILE/2, sy+TILE-10); ctx.lineTo(sx+10, sy+TILE/2); ctx.closePath();
+        ctx.fillStyle = color; ctx.shadowColor = color; ctx.shadowBlur = 12; ctx.fill(); ctx.shadowBlur = 0;
+      }
+    }
+  }
+
+  // draw particles
+  for(let i=particles.length-1;i>=0;i--){
+    const p = particles[i]; p.x += p.vx; p.y += p.vy; p.vy += 0.08; p.life--;
+    ctx.globalAlpha = Math.max(0, p.life/120);
+    if(p.type==='fire'){
+      ctx.fillStyle = 'rgba(255,140,40,0.9)'; ctx.beginPath(); ctx.ellipse(p.x - camera.x, p.y - camera.y, 4,6,0,0,Math.PI*2); ctx.fill();
+    }else{
+      ctx.fillStyle = 'rgba(80,200,255,0.9)'; ctx.beginPath(); ctx.ellipse(p.x - camera.x, p.y - camera.y, 3,5,0,0,Math.PI*2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    if(p.life<=0) particles.splice(i,1);
+  }
+
+  // lighting/glow behind players
+  drawPlayerGlow(watergirl);
+  drawPlayerGlow(fireboy);
+
+  // draw players
+  drawPlayer(watergirl);
+  drawPlayer(fireboy);
+
+  // overlay HUD small center messages
+  ctx.fillStyle='rgba(0,0,0,0.18)'; ctx.fillRect(12,canvas.height-52,260,40);
+  ctx.fillStyle='#fff'; ctx.font='13px Inter, sans-serif'; ctx.fillText('Watergirl: WASD — avoid lava, collect blue gems',18,canvas.height-30);
+  ctx.fillText('Fireboy: Arrows — avoid water, collect orange gems',18,canvas.height-14);
+}
+
+function drawPlayerGlow(p){
+  const posX = p.x + p.w/2 - camera.x; const posY = p.y + p.h/2 - camera.y;
+  const grd = ctx.createRadialGradient(posX,posY,8,posX,posY,80);
+  if(p.type==='fire'){
+    grd.addColorStop(0,'rgba(255,130,40,0.25)'); grd.addColorStop(1,'rgba(255,120,30,0)');
+  }else{
+    grd.addColorStop(0,'rgba(70,200,255,0.22)'); grd.addColorStop(1,'rgba(20,120,200,0)');
+  }
+  ctx.fillStyle = grd; ctx.beginPath(); ctx.arc(posX,posY,80,0,Math.PI*2); ctx.fill();
+}
+
+function drawPlayer(p){
+  const sx = p.x - camera.x; const sy = p.y - camera.y;
+  ctx.save();
+  // body
+  if(p.type==='fire'){
+    ctx.fillStyle = '#ff8e55';
+    roundRect(ctx, sx, sy, p.w, p.h, 8); ctx.fill();
+    // flame accent
+    ctx.beginPath(); ctx.moveTo(sx+p.w/2, sy-6); ctx.quadraticCurveTo(sx+p.w+8, sy+6, sx+p.w/2, sy+18); ctx.quadraticCurveTo(sx-8, sy+6, sx+p.w/2, sy-6); ctx.fillStyle='rgba(255,180,80,0.6)'; ctx.fill();
+  }else{
+    ctx.fillStyle = '#4fc3ff'; roundRect(ctx, sx, sy, p.w, p.h, 8); ctx.fill();
+    // water droplet accent
+    ctx.beginPath(); ctx.ellipse(sx+p.w/2, sy-4, 8,12,0,0,Math.PI*2); ctx.fillStyle='rgba(120,220,255,0.5)'; ctx.fill();
+  }
+  // eyes
+  ctx.fillStyle='#111'; ctx.beginPath(); ctx.ellipse(sx+10, sy+12, 3,4,0,0,Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.ellipse(sx+22, sy+12,3,4,0,0,Math.PI*2); ctx.fill();
+  ctx.restore();
+}
+
+function roundRect(ctx,x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
+
+function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+
+// game loop
+let last = 0;
+function loop(ts){
+  const dt = Math.min(40, ts - last); last = ts;
+  update(dt/16);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+function update(step){
+  // input mapping
+  // Watergirl: WASD
+  if(keys['a']) watergirl.vx = -watergirl.speed; else if(keys['d']) watergirl.vx = watergirl.speed; else watergirl.vx = 0;
+  if(keys['w'] && watergirl.onGround){ watergirl.vy = watergirl.jump; watergirl.onGround=false; beep(880,0.04,'sine',0.04); }
+  // Fireboy: Arrows
+  if(keys['arrowleft']) fireboy.vx = -fireboy.speed; else if(keys['arrowright']) fireboy.vx = fireboy.speed; else fireboy.vx = 0;
+  if(keys['arrowup'] && fireboy.onGround){ fireboy.vy = fireboy.jump; fireboy.onGround=false; beep(660,0.04,'triangle',0.04); }
+
+  // apply physics
+  resolvePlayer(watergirl); resolvePlayer(fireboy);
+
+  // interactions
+  checkInteractions(watergirl); checkInteractions(fireboy);
+
+  // cap positions so players don't fall forever
+  const worldH = level.grid.length * TILE;
+  if(watergirl.y > worldH + 200) resetLevel();
+  if(fireboy.y > worldH + 200) resetLevel();
+}
+
+function resetLevel(){ loadLevel(levelIndex); }
+
+function loadLevel(i){
+  levelIndex = i; level = JSON.parse(JSON.stringify(levels[levelIndex]));
+  document.getElementById('levelText').innerText = levels[levelIndex].name;
+  fireboy = new Player(level.playerStart.fire.x, level.playerStart.fire.y, 'fire');
+  watergirl = new Player(level.playerStart.water.x, level.playerStart.water.y, 'water');
+  document.getElementById('fireCount').innerText = '0'; document.getElementById('waterCount').innerText = '0';
+  // populate a few nice gems automatically for the demo if not present
+  // ensure at least one of each exists
+  if(!level.grid.flat().join('').includes('5')){
+    // find a floor tile row to place water gem
+    for(let r=0;r<level.grid.length;r++){
+      for(let c=0;c<level.grid[0].length;c++){
+        if(level.grid[r][c]==='0' && level.grid[r+1] && level.grid[r+1][c]==='1'){ setTile(c,r, '5'); c = level.grid[0].length; r = level.grid.length; break; }
+      }
+    }
+  }
+  if(!level.grid.flat().join('').includes('6')){
+    for(let r=level.grid.length-1;r>=0;r--){
+      for(let c=level.grid[0].length-1;c>=0;c--){
+        if(level.grid[r][c]==='0' && level.grid[r+1] && level.grid[r+1][c]==='1'){ setTile(c,r, '6'); c = -1; r = -1; break; }
+      }
+    }
+  }
+}
+
+// init
+loadLevel(0);
+
+// restart button
+document.getElementById('restartBtn').addEventListener('click', ()=>{ resetLevel(); beep(520,0.08,'square',0.06); });
+
+// utility: ensure keyboard arrows present in keys map
+['arrowleft','arrowright','arrowup','arrowdown'].forEach(k=>{ if(!(k in keys)) keys[k]=false; });
+
+</script>
+</body>
+</html>
